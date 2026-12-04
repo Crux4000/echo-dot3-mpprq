@@ -1,0 +1,79 @@
+# Builds echo-dot-assist's hassmic (Home Assistant voice satellite) for crumpet, from echo-dot-assist pinned at the
+# echo-dot-assist pinned at the commit below, plus this repo's
+# hassmic/devices/crumpet.  Links against radar's stub libraries (crumpet's libmixerAPI.so and libpryon.so are
+# byte-identical to radar's), as echo-dot-assist's own CI does (STUBS=1).  Output: the artifact hassmic-crumpet.
+name: hassmic for crumpet
+
+on:
+  push:
+    paths:
+      - 'hassmic/**'
+      - '.github/workflows/hassmic-crumpet.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  EDA_REPO: https://github.com/Gamer92000/echo-dot-assist
+  EDA_COMMIT: 17b63803410ad6abf910482696ed9eb7add8cc6a
+  NDK_URL: https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
+  NDK_SHA256: ad7ce5467e18d40050dc51b8e7affc3e635c85bd8c59be62de32352328ed467e
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: echo-dot-assist at the pinned commit
+        run: |
+          git init -q eda
+          git -C eda fetch -q --depth 1 "$EDA_REPO" "$EDA_COMMIT"
+          git -C eda checkout -q FETCH_HEAD
+          [ "$(git -C eda rev-parse HEAD)" = "$EDA_COMMIT" ]
+          rm -rf eda/devices/crumpet
+          cp -r hassmic/devices/crumpet eda/devices/crumpet
+
+      - name: NDK cache
+        id: ndk
+        uses: actions/cache@v4
+        with:
+          path: eda/toolchain/android-ndk-r21e
+          key: ndk-r21e
+      - name: NDK r21e
+        if: steps.ndk.outputs.cache-hit != 'true'
+        working-directory: eda
+        run: |
+          mkdir -p toolchain
+          curl -fsSL -o ndk.zip "$NDK_URL"
+          echo "$NDK_SHA256  ndk.zip" | sha256sum -c -
+          unzip -q ndk.zip -d toolchain
+          rm ndk.zip
+
+      - name: Build
+        working-directory: eda
+        run: make -j"$(nproc)" DEVICE=crumpet STUBS=1 all
+
+      - name: Package
+        working-directory: eda
+        run: |
+          P=../hassmic-crumpet
+          mkdir -p $P/wakealign $P/system
+          cp build/crumpet/hassmic build/crumpet/runas build/crumpet/plugrun build/crumpet/otatool \
+             build/crumpet/mixcap build/crumpet/mixplay build/crumpet/pryon_test $P/
+          cp devices/crumpet/device.conf devices/crumpet/hassmic.rc devices/crumpet/sepolicy.rules $P/
+          cp scripts/device/*.sh testdata/alexa_espeak.raw $P/
+          cp wakealign/*.wa wakealign/*.was $P/wakealign/
+          cp scripts/system/*.sh scripts/system/sepolicy-hassmic.rules $P/system/
+          cp LICENSE $P/LICENSE-echo-dot-assist
+          { echo "echo-dot-assist $EDA_COMMIT + echo-crumpet-twrp $GITHUB_SHA"; echo "built $(date -u +%FT%TZ)"; } > $P/BUILD-INFO
+          (cd $P && sha256sum hassmic runas plugrun otatool mixcap mixplay pryon_test > SHA256SUMS)
+          ls -l $P
+          file $P/hassmic
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hassmic-crumpet
+          path: hassmic-crumpet
+          retention-days: 30

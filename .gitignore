@@ -1,0 +1,6 @@
+*.log
+out/
+.venv/
+*.zip
+donor-cache/
+private-backups/

@@ -1,0 +1,367 @@
+--- a/tools/device_data.py
++++ b/tools/device_data.py
+@@ -14,7 +14,7 @@
+ ROOT = Path(__file__).resolve().parents[1]
+ import build_crumpet_fastboot as fastboot
+ import lk_stage_loader as lk
+-from firmware_formats import idme_records, mtd_partition, serialize_fdt
++from firmware_formats import idme_records, idme_region, mtd_partition, serialize_fdt
+ from firmware_profile import STOCK_REF
+ 
+ MAGIC = b"EMLKv3\0\0"
+@@ -214,14 +214,19 @@
+     devinfo, fdt = parse_capture(capture)
+     if len(idme) != 0x200000:
+         raise ValueError("unexpected IDME partition length")
+-    records = idme_records(idme[0x180000:0x1C0000])
++    records = idme_records(idme_region(idme))
+     serial = records["serial"]["value"].rstrip(b"\0").decode("ascii")
+     if len(serial) != 16 or not serial.isalnum():
+         raise ValueError("invalid factory serial")
+     # The Stock Fastboot DT fixups supply identity, not our firmware DTB.
+     # Board compatibility is checked against the original LK selector table.
+     selectors = {k.encode("ascii"): v.encode("ascii") for k, v in STOCK_REF["lk_selectors"].items()}
+-    if selectors.get(records["board_id"]["value"]) != b"amzn,crumpet-pvt":
++    # crumpet-pvt and crumpet-mp-prq share preloader/TEE1/LK byte-for-byte and
++    # differ only in the board DTB's speaker-amp node (TAS2770@44 vs TAS5770@34),
++    # which this install does not write. Both are accepted; other variants are
++    # unvalidated and still refused.
++    allowed_selectors = {b"amzn,crumpet-pvt", b"amzn,crumpet-mp-prq"}
++    if selectors.get(records["board_id"]["value"]) not in allowed_selectors:
+         raise ValueError("unsupported factory board selector")
+     words = struct.unpack("<101I", devinfo)
+     if (words[54], words[55]) != (1, 0):
+--- a/tools/firmware_formats.py
++++ b/tools/firmware_formats.py
+@@ -37,6 +37,22 @@
+     return records
+ 
+ 
++def idme_region(partition):
++    """Return the single IDME v2.1 container from the idme_nand partition.
++
++    The container sits at a 256 KiB-aligned offset that differs by factory
++    layout (crumpet-pvt: 0x180000, crumpet-mp-prq: 0x1C0000). Scan for exactly
++    one magic so the reader is variant-agnostic rather than hardcoding one
++    offset; refuse ambiguity (zero or multiple containers).
++    """
++    magic = b"beefdeed2.1\0"
++    hits = [off for off in range(0, len(partition), 0x40000)
++            if partition[off:off + len(magic)] == magic]
++    if len(hits) != 1:
++        raise ValueError("expected exactly one IDME container in partition")
++    return partition[hits[0]:hits[0] + 0x40000]
++
++
+ def serialize_fdt(template, nodes):
+     """Serialize parsed v17 nodes, preserving reservations and child order."""
+     names, body = bytearray(), bytearray()
+--- a/tools/build_bootchain.py
++++ b/tools/build_bootchain.py
+@@ -18,7 +18,7 @@
+ import donor_ota
+ import firmware_dtb as build_dtb
+ import slot_loader
+-from firmware_formats import fdt_properties, idme_records, serialize_fdt
++from firmware_formats import fdt_properties, idme_records, idme_region, serialize_fdt
+ from firmware_profile import (
+     DEFAULT_DONOR_CACHE,
+     DONOR_SHA,
+@@ -54,7 +54,7 @@
+     reference = build_dtb.build_firmware_template(boot)
+     assert build_dtb.root_compatible(reference) == build_dtb.root_compatible(boot)
+     idme = device_data["idme"]
+-    records = idme_records(idme[0x180000:0x1C0000])
++    records = idme_records(idme_region(idme))
+     # Reuse the proven structural/secure-memory fixes, replacing EVERY
+     # per-device node. No old serial, MAC, calibration or devinfo survives.
+     nodes = {path: props for path, props in fdt_properties(reference).items()
+--- a/tools/patch_fireos_root_adb.py
++++ b/tools/patch_fireos_root_adb.py
+@@ -117,7 +117,7 @@
+ "$BB" cp /bin/busybox /newroot/sbin/root-adb/busybox
+ "$BB" chmod 0755 /newroot/sbin/root-adb/busybox
+ "$BB" cp /root-adb/adbd-root /newroot/sbin/adbd
+-for name in seed-adb.sh host-adb.pub init.root-adb.rc init.rc sepolicy init.usb.rc init.mt8167.usb.rc; do
++for name in seed-adb.sh net-keeper.sh amp-shim.sh hassmic.sh host-adb.pub init.root-adb.rc init.rc sepolicy init.usb.rc init.mt8167.usb.rc; do
+     [ ! -f "/root-adb/$name" ] || "$BB" cp -p "/root-adb/$name" /newroot/sbin/root-adb/
+ done
+ for name in init.rc sepolicy init.usb.rc init.mt8167.usb.rc; do
+@@ -157,9 +157,133 @@
+ """
+ 
+ 
++NET_KEEPER_SH = b"""#!/sbin/root-adb/busybox sh
++# Headless network keeper (WLAN Root-ADB builds only). Runs as root in the su domain
++# from boot_completed. Every 15 s it:
++#  1. keeps Amazon's out-of-box setup mode (OOBE) stopped - on a never-registered unit
++#     it disables every saved Wi-Fi network and opens a setup hotspot instead;
++#  2. re-enables the saved wpa_supplicant networks if anything disabled them;
++#  3. keeps TCP 5555 (ADB, key auth still required) open from RFC1918 LANs only,
++#     because Amazon's firewall.sh drops all unlisted inbound ports.
++BB=/sbin/root-adb/busybox
++WPA="/system/bin/wpa_cli -p /data/misc/wifi/sockets -i wlan0"
++IPT=/system/bin/iptables
++log() { /system/bin/log -t rootadb-keeper "$1" 2>/dev/null; }
++log "started"
++while :; do
++    for svc in oobed_on_boot oobed_on_no_nw oobe_setup; do
++        if [ "$(/system/bin/getprop init.svc.$svc)" = running ]; then
++            /system/bin/setprop ctl.stop "$svc"; log "stopped $svc"
++        fi
++    done
++    if [ "$(/system/bin/getprop lab126.populate.iptables)" = 1 ]; then
++        /system/bin/setprop lab126.populate.iptables 0; log "cleared setup-mode firewall"
++    fi
++    if $WPA list_networks 2>/dev/null | "$BB" grep -q DISABLED; then
++        $WPA enable_network all >/dev/null 2>&1
++        $WPA reassociate >/dev/null 2>&1
++        log "re-enabled saved Wi-Fi networks"
++    fi
++    for net in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
++        $IPT -C INPUT -i wlan0 -p tcp -s "$net" --dport 5555 -j ACCEPT 2>/dev/null \
++            || $IPT -I INPUT -i wlan0 -p tcp -s "$net" --dport 5555 -j ACCEPT 2>/dev/null
++    done
++    "$BB" sleep 15
++done
++"""
++
++
++AMP_SHIM_SH = b"""#!/sbin/root-adb/busybox sh
++# Speaker amp shim for crumpet-mp-prq. Runs as root in the su domain from boot_completed.
++# The bootchain hands the kernel a crumpet-pvt DTB, so the tas2770 driver drives an amp at
++# i2c-2 0x44 that only pvt boards have. mp-prq boards have a TAS2770-family amp (TAS5770) at
++# i2c-2 0x34 that nothing configures, so the speaker stays silent. While any ALSA playback
++# stream is RUNNING this keeps the real amp configured and active, and shuts it down after.
++# Writes go to the amp chip at i2c-2 0x34 only. Proven recipe (2026-12-04):
++#   0x07=0x07, 0x0c=0x32 (RX stereo downmix, 16-bit word, 32-bit slot), keep 0x0a at its
++#   default 0x07 (the pvt driver value 0xd6 causes a TDM clock error), then 0x02=0x0c.
++BB=/sbin/root-adb/busybox
++GET="/system/xbin/i2cget -y -f 2 0x34"
++SET="/system/xbin/i2cset -y -f 2 0x34"
++CACHE=/sys/kernel/debug/regmap/2-0044/registers
++log() { /system/bin/log -t rootadb-amp "$1" 2>/dev/null; }
++if [ ! -x /system/xbin/i2cget ] || [ ! -x /system/xbin/i2cset ]; then
++    log "no i2c tools; exiting"; exit 0
++fi
++if /system/xbin/i2cget -y -f 2 0x44 0x02 >/dev/null 2>&1; then
++    log "amp answers at 0x44 (pvt board, driver handles it); exiting"; exit 0
++fi
++if ! $GET 0x02 >/dev/null 2>&1; then
++    log "no amp at i2c-2 0x34; exiting"; exit 0
++fi
++"$BB" grep -q " /sys/kernel/debug " /proc/mounts \
++    || "$BB" mount -t debugfs none /sys/kernel/debug 2>/dev/null
++cachev() {
++    v=$("$BB" grep "^$1:" "$CACHE" 2>/dev/null | "$BB" cut -d' ' -f2)
++    case "$v" in [0-9a-f][0-9a-f]) echo "0x$v" ;; *) echo "$2" ;; esac
++}
++amp_on() {
++    $SET 0x00 0x00; $SET 0x07 0x07; $SET 0x0c 0x32; $SET 0x02 0x0c
++    $SET 0x03 "$(cachev 03 0x10)"; $SET 0x05 "$(cachev 05 0x00)"
++}
++log "started (mp-prq amp at i2c-2 0x34)"
++$SET 0x02 0x0e
++on=0; n=0
++while :; do
++    if "$BB" grep -q RUNNING /proc/asound/card0/pcm*p/sub0/status 2>/dev/null; then
++        if [ "$on" = 0 ]; then
++            amp_on; on=1; n=0
++        else
++            n=$((n + 1))
++            if [ "$n" -ge 5 ]; then
++                n=0
++                [ "$($GET 0x02 2>/dev/null)" = 0x0c ] || { amp_on; log "re-armed amp"; }
++            fi
++        fi
++    elif [ "$on" = 1 ]; then
++        $SET 0x02 0x0e; on=0
++    fi
++    "$BB" sleep 0.1
++done
++"""
++
++
++HASSMIC_SH = b"""#!/sbin/root-adb/busybox sh
++# hassmic: echo-dot-assist's Home Assistant voice satellite (ESPHome), in place of the Alexa client.
++# Started by init as root in the su domain, twice: "firewall" at boot (egress lock to the LAN, re-checked every
++# 5 s, plus the root side of hassmic's push updates) and "satellite" when FireOS would start the Alexa client
++# (PUFFIN_START=1 with the mixer up): it stops the Alexa client, OTA, Bluetooth and setup services and keeps
++# hassmic running as the puffin user. Everything it runs lives in /data/local/hassmic/sys
++# (Crumpet-HassmicInstall.ps1 puts it there). Without /data/local/hassmic/hassmic.conf it does nothing and
++# FireOS stays stock, Alexa included.
++BB=/sbin/root-adb/busybox
++BASE=/data/local/hassmic
++D=$BASE/sys
++log() { /system/bin/log -t rootadb-hassmic "$1" 2>/dev/null; }
++[ -f $BASE/hassmic.conf ] || exit 0
++if [ ! -f $D/main.sh ] || [ ! -f $D/device.conf ]; then log "no $D/main.sh: nothing to start"; exit 0; fi
++# Root runs these files: each must be root's, no link, and writable by nobody else.
++for f in $BASE $D $D/main.sh $D/device.conf $D/lockdown.sh $D/alexa-off.sh $D/hassmic $D/runas $BASE/hassmic.conf; do
++    if [ -L "$f" ] || [ ! -e "$f" ]; then log "$f missing or a link: not starting"; exit 0; fi
++    if [ "$("$BB" stat -c %u "$f")" != 0 ]; then log "$f is not root's: not starting"; exit 0; fi
++    case "$("$BB" stat -c %A "$f")" in ?????w????|????????w?) log "$f is writable by others: not starting"; exit 0 ;; esac
++done
++. $D/device.conf
++umask 022
++"$BB" mkdir -p $BASE/ota $BASE/state
++/system/bin/chown "${DAEMON_USER:-root}" $BASE/state && "$BB" chmod 700 $BASE/state
++export HASSMIC_DIR=$D HASSMIC_SYS=$D
++# Amazon's device attestation HAL (amzn_dha.mt8167.so get_dsn) waits forever on crumpet when hassmic asks it at
++# start, so its ports never open. It only serves Amazon model downloads, which the egress lock rules out anyway:
++# point hassmic at no HAL and it goes on without attestation.
++export HASSMIC_DHA_HAL=/nonexistent/no-dha.so
++log "starting main.sh $1"
++exec /system/bin/sh $D/main.sh "$1"
++"""
++
+ def _make_init_root_adb_rc(enable_wlan: bool) -> bytes:
+     tcp_port = "5555" if enable_wlan else "-1"
+-    return (
++    rc = (
+         "# The daemon and its children use the policy's existing privileged su domain.\n"
+         "service adbd /sbin/adbd --root_seclabel=u:r:su:s0 --device_banner=device\n"
+         "    class core\n"
+@@ -198,7 +322,60 @@
+         "on property:sys.usb.ffs.ready=1\n"
+         "    write /sys/class/android_usb/android0/enable 1\n"
+         "    setprop sys.usb.state adb\n"
+-    ).encode("ascii")
++    )
++    rc += (
++        "\n"
++        "# mp-prq speaker: configure the real amp at i2c-2 0x34 during playback (exits on pvt).\n"
++        "service rootadb_amp /sbin/root-adb/busybox sh /sbin/root-adb/amp-shim.sh\n"
++        "    class late_start\n"
++        "    user root\n"
++        "    group root audio system shell\n"
++        "    disabled\n"
++        "    oneshot\n"
++        "    seclabel u:r:su:s0\n"
++        "\n"
++        "on property:sys.boot_completed=1\n"
++        "    start rootadb_amp\n"
++        "\n"
++        "# hassmic (Home Assistant voice satellite) from /data/local/hassmic; nothing without its hassmic.conf.\n"
++        "service rootadb_hmfw /sbin/root-adb/busybox sh /sbin/root-adb/hassmic.sh firewall\n"
++        "    class late_start\n"
++        "    user root\n"
++        "    group root\n"
++        "    disabled\n"
++        "    oneshot\n"
++        "    seclabel u:r:su:s0\n"
++        "\n"
++        "service rootadb_hassmic /sbin/root-adb/busybox sh /sbin/root-adb/hassmic.sh satellite\n"
++        "    class late_start\n"
++        "    user root\n"
++        "    group root\n"
++        "    disabled\n"
++        "    oneshot\n"
++        "    seclabel u:r:su:s0\n"
++        "\n"
++        "on boot\n"
++        "    start rootadb_hmfw\n"
++        "\n"
++        "# FireOS's own trigger for the Alexa client (ledcontroller sets PUFFIN_START after the boot animation).\n"
++        "on property:com.amazon.puffin.PUFFIN_START=1 && property:audio_mixer.init=true\n"
++        "    start rootadb_hassmic\n"
++    )
++    if enable_wlan:
++        rc += (
++            "\n"
++            "# Headless keeper: Wi-Fi up, Amazon setup mode off, LAN ADB port open.\n"
++            "service rootadb_keeper /sbin/root-adb/busybox sh /sbin/root-adb/net-keeper.sh\n"
++            "    class late_start\n"
++            "    user root\n"
++            "    group root inet wifi system shell\n"
++            "    disabled\n"
++            "    seclabel u:r:su:s0\n"
++            "\n"
++            "on property:sys.boot_completed=1\n"
++            "    start rootadb_keeper\n"
++        )
++    return rc.encode("ascii")
+ 
+ 
+ def sha(data: bytes) -> str:
+@@ -322,6 +499,10 @@
+         "root-adb/checksums": (checksums, 0o100600),
+         "init": (INIT_SCRIPT, 0o100755),
+     }
++    files["root-adb/amp-shim.sh"] = (AMP_SHIM_SH, 0o100700)
++    files["root-adb/hassmic.sh"] = (HASSMIC_SH, 0o100700)
++    if enable_wlan:
++        files["root-adb/net-keeper.sh"] = (NET_KEEPER_SH, 0o100700)
+ 
+     directories = ("bin", "dev", "proc", "sys", "run", "state", "newroot", "root-adb")
+     cpio = b"".join(boot_util.newc_record(d, b"", 0o40755) for d in directories)
+@@ -356,6 +537,9 @@
+         "policy_root_sha256": sha(patched_sepolicy),
+         "host_public_key_sha256": sha(pub_key),
+         "enable_wlan": enable_wlan,
++        "net_keeper": enable_wlan,
++        "amp_shim": True,
++        "hassmic": True,
+         "root_adb_transport": ("USB and WLAN tcp/5555" if enable_wlan else "USB only") + "; authorized host key required",
+         "global_selinux_enforcing": True,
+         "system_volume_writes": 0,
+--- a/tests/test_root_adb.py
++++ b/tests/test_root_adb.py
+@@ -188,6 +188,15 @@
+             self.assertIn(b"setprop service.adb.tcp.port 5555", entries["root-adb/init.root-adb.rc"])
+             self.assertEqual(entries["root-adb/host-adb.pub"], self.fake_pub)
+             self.assertEqual(entries["root-adb/adbd-root"], bytes(patched_expected))
++            self.assertEqual(entries["root-adb/amp-shim.sh"], root_adb.AMP_SHIM_SH)
++            self.assertIn(b"service rootadb_amp ", entries["root-adb/init.root-adb.rc"])
++            self.assertTrue(report_wlan["amp_shim"])
++            self.assertEqual(entries["root-adb/hassmic.sh"], root_adb.HASSMIC_SH)
++            self.assertIn(b"service rootadb_hmfw ", entries["root-adb/init.root-adb.rc"])
++            self.assertIn(b"service rootadb_hassmic ", entries["root-adb/init.root-adb.rc"])
++            self.assertIn(b"on property:com.amazon.puffin.PUFFIN_START=1 && property:audio_mixer.init=true\n    start rootadb_hassmic",
++                          entries["root-adb/init.root-adb.rc"])
++            self.assertTrue(report_wlan["hassmic"])
+ 
+             # Re-patching an already-shimmed boot image strips the shim cleanly (same original_zimage_sha256!)
+             boot_usb, report_usb = root_adb.build_root_adb_boot_image(
+@@ -198,6 +207,41 @@
+             raw_cpio2 = gzip.decompress(_extract_ramdisk(boot_usb))
+             entries2 = {n: raw_cpio2[o:o + l] for n, o, l in boot_util.cpio_entries(raw_cpio2)}
+             self.assertIn(b"setprop service.adb.tcp.port -1", entries2["root-adb/init.root-adb.rc"])
++            # The amp shim does not depend on WLAN.
++            self.assertIn("root-adb/amp-shim.sh", entries2)
++            self.assertIn(b"service rootadb_amp ", entries2["root-adb/init.root-adb.rc"])
++
++    def test_init_service_names_fit_android6_limit(self):
++        # Android 6 init rejects service names longer than 16 characters.
++        for wlan in (True, False):
++            rc = root_adb._make_init_root_adb_rc(wlan).decode("ascii")
++            names = [line.split()[1] for line in rc.splitlines() if line.startswith("service ")]
++            self.assertTrue(names)
++            for name in names:
++                self.assertLessEqual(len(name), 16, name)
++
++    def test_overlay_copies_every_root_adb_script(self):
++        for name in ("seed-adb.sh", "net-keeper.sh", "amp-shim.sh", "hassmic.sh"):
++            self.assertIn(name.encode(), root_adb.INSTALL_OVERLAY_SH)
++
++    def test_amp_shim_is_valid_shell(self):
++        import subprocess
++        body = root_adb.AMP_SHIM_SH.split(b"\n", 1)[1]
++        res = subprocess.run(["sh", "-n"], input=body, capture_output=True)
++        self.assertEqual(res.returncode, 0, res.stderr.decode())
++
++    def test_hassmic_launcher_is_valid_shell(self):
++        import subprocess
++        body = root_adb.HASSMIC_SH.split(b"\n", 1)[1]
++        res = subprocess.run(["sh", "-n"], input=body, capture_output=True)
++        self.assertEqual(res.returncode, 0, res.stderr.decode())
++
++    def test_hassmic_launcher_is_inert_without_config(self):
++        # No /data/local/hassmic/hassmic.conf -> exit before touching anything (stock FireOS, Alexa included).
++        body = root_adb.HASSMIC_SH.decode()
++        first_cmd = [l for l in body.splitlines() if l and not l.startswith("#") and not l.startswith(("BB=", "BASE=", "D=", "log()"))][0]
++        self.assertEqual(first_cmd, "[ -f $BASE/hassmic.conf ] || exit 0")
++        self.assertIn("HASSMIC_DHA_HAL=", body)
+ 
+     def test_select_target_slot_scenarios(self):
+         same_a = {"supported": True, "fingerprint": "NS6575/8349N", "hashes": {"a": "1"}}
