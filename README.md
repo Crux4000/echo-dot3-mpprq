@@ -1,5 +1,7 @@
 # Echo Dot 3 (crumpet, mp-prq) → Home Assistant voice satellite
 
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/crux40000)
+
 Tooling and notes for turning a rooted **Amazon Echo Dot 3rd Gen Refresh** (codename
 `crumpet`, model C78MP8) into a local **Home Assistant** voice satellite — keeping Amazon's
 on-device audio front end and wake-word engine, replacing only the Alexa client, and
@@ -111,6 +113,10 @@ and files originating from radar, and is redistributed under those terms.
 - Windows with PowerShell, `adb` on PATH (or edit the script header), and the upstream
   `crumpet` TWRP tree checked out with its Python venv.
 - Home Assistant with the Assist pipeline and ESPHome integration.
+
+## Support
+
+This project is free and always will be. If it saved an Echo from the drawer or saved you some time, you can [buy me a coffee](https://ko-fi.com/crux40000). It goes towards test hardware and late-night debugging.
 
 ## License
 
