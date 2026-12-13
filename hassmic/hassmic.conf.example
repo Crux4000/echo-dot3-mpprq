@@ -1,0 +1,30 @@
+# hassmic.conf - the on/off switch for hassmic on crumpet.
+#
+# Lives on the Echo at /data/local/hassmic/hassmic.conf. Crumpet-HassmicInstall.ps1 writes it for you; this template is
+# for reference, or for putting it back by hand after deleting it.
+#
+# If this file exists, the launcher (/sbin/root-adb/hassmic.sh) starts hassmic at boot and stops the Alexa client.
+# If it doesn't, the launcher does nothing and the Echo boots stock FireOS with Alexa. To switch hassmic off:
+#   adb shell rm /data/local/hassmic/hassmic.conf   then reboot
+#
+# Root reads and runs this file at boot, so it must be owned by root and writable by nobody else, or the launcher
+# refuses to start. After pushing it by hand:
+#   adb push hassmic.conf /data/local/hassmic/hassmic.conf
+#   adb shell "chown 0:0 /data/local/hassmic/hassmic.conf && chmod 644 /data/local/hassmic/hassmic.conf"
+#
+# Shell syntax, settings only (no commands). All lines are optional: an empty file is enough to turn hassmic on.
+# Full option list: echo-dot-assist's docs/GUIDE.md, section "hassmic.conf".
+
+# Leave ADB over Wi-Fi open on port 5555 (what Crumpet-HassmicInstall.ps1 sets). On crumpet the Root-ADB keeper limits
+# it to LAN addresses and your adb key is still required. Without this line hassmic's lockdown treats ADB over Wi-Fi
+# as closed except when opened from its settings page; USB always works either way.
+ADB_WIFI=1
+
+# esphome (default, port 26053) or wyoming (port 16700)
+#PROTO=esphome
+
+# Extra hassmic options, e.g. -E (no sound on wake), -L (leave the LED ring alone). See echo-dot-assist's GUIDE.md.
+#ARGS=""
+
+# No plugins at all
+#PLUGINS=0

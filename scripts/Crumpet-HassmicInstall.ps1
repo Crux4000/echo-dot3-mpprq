@@ -11,21 +11,30 @@
 # Undo without flashing: adb shell rm /data/local/hassmic/hassmic.conf, reboot -> stock FireOS with Alexa (the
 # launcher does nothing without that file).
 #
+# This is the ONLY supported way to install hassmic on crumpet. Do not use echo-dot-assist's own installer or the
+# sysinstall.sh / boot.sh / hassmic.rc from its packages: they install into /system/hassmic, and crumpet's /system is a
+# read-only squashfs, so hassmic would never start after a reboot. Crumpet-HassmicTrial.ps1 is a test run only and is
+# gone after a reboot by design.
+#
 # Before running:
-#   - hassmic-crumpet.zip (the Actions artifact) in Downloads or C:\crumpet.
-#   - The new patch_fireos_root_adb.py (with rootadb_hassmic) in Downloads.
+#   - hassmic-crumpet.zip (this repo's Actions artifact) in Downloads or C:\crumpet, or pass -Zip.
+#   - The upstream crumpet TWRP tree checked out at -Repo (default C:\crumpet\twrp-upstream) with this repo's
+#     patches\crumpet-mpprq-amp-hassmic.patch applied to it (git apply). The script checks for that.
 #   - USB data cable connected, Echo on (normal boot).
 # Run:  powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\crumpet\Crumpet-HassmicInstall.ps1
+#       optional: -Repo <upstream tree>  -Zip <hassmic-crumpet.zip>  -WifiIp <Echo's IP> (found from the Echo if left out)
 
-param([string]$Zip)
+param(
+    [string]$Zip,
+    [string]$Repo = 'C:\crumpet\twrp-upstream',
+    [string]$WifiIp
+)
 
 $ErrorActionPreference = 'Continue'
-$Repo    = 'C:\crumpet\twrp-upstream'
 $Adb     = 'adb'
 $Bundle  = 'C:\crumpet\crumpet-twrp.bin'
 $PubKey  = Join-Path $env:USERPROFILE '.android\adbkey.pub'
 $TwrpSer = '0123456789ABCDEF'          # RAM-TWRP's serial
-$WifiDev = '192.168.1.50:5555'
 $H       = '/data/local/hassmic'
 $S       = "$H/sys"
 $Stamp   = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
@@ -44,21 +53,26 @@ function Run($label, $exe, [string[]]$argList) {
 }
 # USB in normal boot (adb -d); no double quotes inside the shell strings (Windows PowerShell mangles them)
 function U([string]$cmd) { @(& $Adb -d shell $cmd 2>&1 | ForEach-Object { "$_".TrimEnd("`r") }) }
-function Stop-Here([string]$why) { Log $why; Write-Host "`nSend me: $Log" -ForegroundColor Green; exit 1 }
+function Stop-Here([string]$why) { Log $why; Write-Host "`nLog: $Log (attach it to a GitHub issue if you need help)" -ForegroundColor Green; exit 1 }
 
 # ---------- 0. files on the PC ----------
-foreach ($p in @($Repo, $Adb, $Bundle, $PubKey)) { if (-not (Test-Path $p)) { Stop-Here "MISSING: $p - stopping. Nothing was changed." } }
-$NewTool = @(Get-ChildItem "$env:USERPROFILE\Downloads\patch_fireos_root_adb*.py" -ErrorAction SilentlyContinue |
-             Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName })[0]
-if (-not $NewTool -or -not (Select-String -Path $NewTool -Pattern 'rootadb_hassmic' -Quiet)) {
-    Stop-Here "No patch_fireos_root_adb.py with rootadb_hassmic in Downloads. Save the new one from the chat, then re-run. Nothing was changed."
+foreach ($p in @($Repo, $Bundle, $PubKey)) { if (-not (Test-Path $p)) { Stop-Here "MISSING: $p - stopping. Nothing was changed." } }
+if (-not (Get-Command $Adb -ErrorAction SilentlyContinue)) { Stop-Here 'adb not found on PATH - stopping. Nothing was changed.' }
+# The Root-ADB patch tool must carry this repo's patch: it is what puts the hassmic launcher (/sbin/root-adb/hassmic.sh)
+# and its two init services into the boot ramdisk. Without it hassmic is copied over but nothing ever starts it.
+$Tool = Join-Path $Repo 'tools\patch_fireos_root_adb.py'
+if (-not (Test-Path $Tool) -or -not (Select-String -Path $Tool -Pattern 'rootadb_hassmic' -Quiet)) {
+    Stop-Here ("$Tool doesn't have this repo's patch applied (no rootadb_hassmic).`n" +
+               "In $Repo run:  git apply <path to echo-dot3-mpprq>\patches\crumpet-mpprq-amp-hassmic.patch`n" +
+               "(if git apply fails, your upstream copy differs from the one the patch was made against - open an issue " +
+               "with the error rather than editing the tool by hand), then re-run. Nothing was changed.")
 }
 if (-not $Zip) {
     $Zip = @(Get-ChildItem -Path "$env:USERPROFILE\Downloads\hassmic-crumpet*.zip", 'C:\crumpet\hassmic-crumpet*.zip' -ErrorAction SilentlyContinue |
              Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName })[0]
 }
 if (-not $Zip -or -not (Test-Path $Zip)) { Stop-Here 'No hassmic-crumpet*.zip in Downloads or C:\crumpet. Nothing was changed.' }
-Log "Patch tool: $NewTool"
+Log "Patch tool: $Tool"
 Log "Build:      $Zip"
 $pkg = Join-Path $Out 'pkg'
 Expand-Archive -Path $Zip -DestinationPath $pkg -Force
@@ -82,7 +96,7 @@ U "rm -rf $S.new; mkdir -p $S.new" | Out-Null
 $bootShim = Join-Path $Out 'boot.sh'
 [IO.File]::WriteAllText($bootShim, "#!/system/bin/sh`n# crumpet: hassmic is started by the Root-ADB boot patch (/sbin/root-adb/hassmic.sh), which main.sh calls back through this`nexec /sbin/root-adb/busybox sh /sbin/root-adb/hassmic.sh `"`$@`"`n")
 # sysinstall.sh (remounts and writes /system) stays off the Echo: nothing writes /system on crumpet
-$files = @(Get-ChildItem -File $pkg | Where-Object { $_.Name -notin @('SHA256SUMS', 'BUILD-INFO', 'hassmic.rc', 'sepolicy.rules') }) +
+$files = @(Get-ChildItem -File $pkg | Where-Object { $_.Name -notin @('SHA256SUMS', 'BUILD-INFO', 'CRUMPET-INSTALL.txt', 'hassmic.rc', 'sepolicy.rules') }) +
          @(Get-ChildItem -File (Join-Path $pkg 'wakealign')) +
          @(Get-ChildItem -File (Join-Path $pkg 'system') | Where-Object { $_.Name -notin @('boot.sh', 'sysinstall.sh', 'sepolicy-hassmic.rules') }) +
          @(Get-Item $bootShim)
@@ -122,10 +136,6 @@ Log "runas check: $idOut"
 if ("$idOut" -notmatch 'uid=5100') { Stop-Here 'The daemon user check failed. Nothing was changed on flash.' }
 
 # ---------- 2. the boot patch -> slot B ----------
-$Dest = Join-Path $Repo 'tools\patch_fireos_root_adb.py'
-Copy-Item $Dest "$Out\patch_fireos_root_adb.py.before" -Force
-Copy-Item $NewTool $Dest -Force
-Log "Installed new patch tool into $Dest (old copy saved in $Out)"
 $Py = Join-Path $Repo '.venv\Scripts\python.exe'
 if (-not (Test-Path $Py)) { $Py = 'python' }
 Set-Location $Repo
@@ -167,7 +177,7 @@ if (Test-Path "$Out\rootadb\events.jsonl") {
     Log "`n===== patch events ====="
     Get-Content "$Out\rootadb\events.jsonl" | Tee-Object -FilePath $Log -Append | Out-Host
 }
-if ($code -ne 0) { Stop-Here 'The patch tool reported a failure (it rolls itself back). Do NOT power-cycle yet - send me the log.' }
+if ($code -ne 0) { Stop-Here 'The patch tool reported a failure (it rolls itself back). Do NOT power-cycle yet - check the log.' }
 
 # ---------- 3. normal boot, checked over USB ----------
 Write-Host ''
@@ -203,10 +213,16 @@ Log "`n===== launcher log ====="
 U 'logcat -d -s rootadb-hassmic | tail -10' | ForEach-Object { Log "    $_" }
 
 Log "`n===== ADB over Wi-Fi ====="
-& $Adb disconnect $WifiDev 2>&1 | Out-Null
-& $Adb connect $WifiDev 2>&1 | Out-Null
-$w = (& $Adb -s $WifiDev shell id 2>$null) -join ''
-Log ("    {0}" -f $(if ($w -match 'uid=0') { "OK ($WifiDev)" } else { "not answering right now ($w) - Wi-Fi signal; USB still works" }))
+if (-not $WifiIp -and "$(U "ip -4 -o addr show wlan0 2>/dev/null || $BB ip -4 -o addr show wlan0")" -match 'inet (\d+\.\d+\.\d+\.\d+)') { $WifiIp = $Matches[1] }
+if (-not $WifiIp) {
+    Log '    skipped: no -WifiIp given and the Echo has no Wi-Fi address right now (Crumpet-WiFi.ps1 joins it). USB still works.'
+} else {
+    $WifiDev = "${WifiIp}:5555"
+    & $Adb disconnect $WifiDev 2>&1 | Out-Null
+    & $Adb connect $WifiDev 2>&1 | Out-Null
+    $w = (& $Adb -s $WifiDev shell id 2>$null) -join ''
+    Log ("    {0}" -f $(if ($w -match 'uid=0') { "OK ($WifiDev)" } else { "not answering right now on $WifiDev ($w) - Wi-Fi signal; USB still works" }))
+}
 
 if ($up) {
     Write-Host ''
@@ -214,6 +230,6 @@ if ($up) {
     Write-Host 'Once it answers: the USB cable can come out, and the Echo can go back together.' -ForegroundColor Green
 } else {
     Write-Host ''
-    Write-Host 'hassmic did not come up on its port within 3 minutes. Leave the cable in and send me the log.' -ForegroundColor Red
+    Write-Host 'hassmic did not come up on its port within 3 minutes. Leave the cable in and check the log (boot log and launcher log sections).' -ForegroundColor Red
 }
-Log "`nDone. Send me: $Log"
+Log "`nDone. Log: $Log"

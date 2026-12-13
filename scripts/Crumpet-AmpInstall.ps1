@@ -6,18 +6,25 @@
 # itself back if anything fails.
 #
 # Before running:
-#   - Save the new patch_fireos_root_adb.py to C:\Users\A\Downloads\ (overwrite the old one).
+#   - The upstream crumpet TWRP tree checked out at -Repo (default C:\crumpet\twrp-upstream) with this repo's
+#     patches\crumpet-mpprq-amp-hassmic.patch applied to it (git apply). The script checks for that.
 #   - USB data cable connected between the Echo and this PC (needed for Fastboot/TWRP).
-# Run:  powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\crumpet\Crumpet-AmpInstall.ps1
+#   - The Echo already on your Wi-Fi (Crumpet-WiFi.ps1): the check after the reboot is done over Wi-Fi.
+# Run:  powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\crumpet\Crumpet-AmpInstall.ps1 -WifiIp 192.168.1.50
+#       (leave -WifiIp out and the script asks for it)
+
+param(
+    [string]$Repo = 'C:\crumpet\twrp-upstream',
+    [string]$WifiIp
+)
 
 $ErrorActionPreference = 'Continue'
-$Repo    = 'C:\crumpet\twrp-upstream'
-$NewTool = 'C:\Users\A\Downloads\patch_fireos_root_adb.py'
 $Adb     = 'adb'
 $Bundle  = 'C:\crumpet\crumpet-twrp.bin'
 $PubKey  = Join-Path $env:USERPROFILE '.android\adbkey.pub'
 $Serial  = '0123456789ABCDEF'
-$WifiDev = '192.168.1.50:5555'
+if (-not $WifiIp) { $WifiIp = (Read-Host "The Echo's IP address on your Wi-Fi (e.g. 192.168.1.50)").Trim() }
+$WifiDev = "${WifiIp}:5555"
 $Stamp   = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
 $Out     = "C:\crumpet\ampinstall-$Stamp"
 $Log     = "$Out\ampinstall.log"
@@ -33,23 +40,25 @@ function Run($label, $exe, [string[]]$argList) {
     return $code
 }
 
-# ---------- 1. put the new tool into the repo ----------
-foreach ($p in @($Repo, $NewTool, $Adb, $Bundle, $PubKey)) {
+# ---------- 1. check the patched tool is in the upstream tree ----------
+foreach ($p in @($Repo, $Bundle, $PubKey)) {
     if (-not (Test-Path $p)) { Log "MISSING: $p - stopping. Nothing was changed."; exit 1 }
 }
-if (-not (Select-String -Path $NewTool -Pattern 'rootadb_amp' -Quiet)) {
-    Log "$NewTool is the old version (no rootadb_amp). Save the new one from the chat over it, then re-run."; exit 1
+if (-not (Get-Command $Adb -ErrorAction SilentlyContinue)) { Log "adb not found on PATH - stopping. Nothing was changed."; exit 1 }
+if (-not $WifiIp) { Log 'No Wi-Fi IP given - stopping. Nothing was changed.'; exit 1 }
+$Tool = Join-Path $Repo 'tools\patch_fireos_root_adb.py'
+if (-not (Test-Path $Tool) -or -not (Select-String -Path $Tool -Pattern 'rootadb_amp' -Quiet)) {
+    Log "$Tool doesn't have this repo's patch applied (no rootadb_amp)."
+    Log "In $Repo run:  git apply <path to echo-dot3-mpprq>\patches\crumpet-mpprq-amp-hassmic.patch"
+    Log 'then re-run this script. Nothing was changed.'; exit 1
 }
-$Dest = Join-Path $Repo 'tools\patch_fireos_root_adb.py'
-Copy-Item $Dest "$Out\patch_fireos_root_adb.py.before" -Force
-Copy-Item $NewTool $Dest -Force
-Log "Installed new patch tool into $Dest (old copy saved in $Out)"
+Log "Patch tool: $Tool (has the speaker shim)"
 
 $Py = Join-Path $Repo '.venv\Scripts\python.exe'
 if (-not (Test-Path $Py)) { $Py = 'python' }
 Set-Location $Repo
 if ((Run 'Offline asset check' $Py @('tools\patch_fireos_root_adb.py','--check-assets','--adb-public-key',$PubKey)) -ne 0) {
-    Log 'Asset check failed. Nothing was written to the Echo. Send me ampinstall.log.'; exit 1
+    Log 'Asset check failed. Nothing was written to the Echo. Details are in ampinstall.log in the output folder.'; exit 1
 }
 
 # ---------- 2. RAM-boot TWRP ----------
@@ -70,7 +79,7 @@ if ($state.Trim() -eq 'recovery') {
         Log 'Not in Fastboot. Nothing was written. Re-run and try the button again.'; exit 1
     }
     if ((Run 'RAM-boot TWRP' $Py @('tools\run_crumpet_fastboot.py','--bundle',$Bundle,'--adb',$Adb,'--execute','--log',"$Out\fastboot-run.json")) -ne 0) {
-        Log 'RAM-TWRP did not come up. Nothing was written. Send me ampinstall.log.'; exit 1
+        Log 'RAM-TWRP did not come up. Nothing was written. Details are in ampinstall.log in the output folder.'; exit 1
     }
 }
 $null = Run 'A/B slot status (before)' $Adb @('-s',$Serial,'shell','sh /sbin/crumpet-bcb.sh status')
@@ -89,7 +98,7 @@ if (Test-Path "$Out\rootadb\events.jsonl") {
     Get-Content "$Out\rootadb\events.jsonl" | Tee-Object -FilePath $Log -Append | Out-Host
 }
 if ($code -ne 0) {
-    Log 'The patch tool reported a failure (it rolls itself back). Do NOT power-cycle yet - send me ampinstall.log.'; exit 1
+    Log 'The patch tool reported a failure (it rolls itself back). Do NOT power-cycle yet - check ampinstall.log (attach it to a GitHub issue if you need help).'; exit 1
 }
 
 # ---------- 4. normal boot + check over Wi-Fi ----------
@@ -105,7 +114,7 @@ for ($i = 0; $i -lt 36; $i++) {
     if ($id -match 'uid=0') { $ok = $true; break }
 }
 if (-not $ok) {
-    Log "No root ADB on $WifiDev after 3 minutes. Slot B may not have booted - after 7 failed tries it falls back to slot A by itself. Send me ampinstall.log."
+    Log "No root ADB on $WifiDev after 3 minutes. Slot B may not have booted - after 7 failed tries it falls back to slot A by itself. Details are in ampinstall.log in the output folder."
     exit 1
 }
 Log 'Root ADB over Wi-Fi OK.'
@@ -136,5 +145,5 @@ Read-Host 'Ear near the Echo, press Enter for the beep test'
 $heard = Read-Host 'Did you hear the beep? (y/n)'
 Log "===== you heard after reboot: $heard ====="
 
-Log "`nDone. Send me: $Log"
+Log "`nDone. Log: $Log"
 Write-Host "`nAll output saved to $Log" -ForegroundColor Green

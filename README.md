@@ -77,8 +77,8 @@ tree. It adds:
 
 ### `scripts/` — Windows PowerShell host tooling
 
-Each is self-contained; edit the config block at the top (adb path, device IP/serial,
-output folder) before running. Read-only ones write nothing to the Echo.
+Each is self-contained. The two installers take `-Repo` (upstream tree) and `-WifiIp`; for the
+others, edit the config block at the top (adb path, device IP/serial, output folder) before running. Read-only ones write nothing to the Echo.
 
 | Script | Does | Writes to flash? |
 |---|---|---|
@@ -113,6 +113,56 @@ and files originating from radar, and is redistributed under those terms.
 - Windows with PowerShell, `adb` on PATH (or edit the script header), and the upstream
   `crumpet` TWRP tree checked out with its Python venv.
 - Home Assistant with the Assist pipeline and ESPHome integration.
+
+## Install, in order
+
+Everything below assumes the **Requirements** above. Paths are examples: the scripts default to the upstream tree at
+`C:\crumpet\twrp-upstream` and take `-Repo` if yours is elsewhere.
+
+1. **Apply the patch to the upstream tree.** This is the step that makes hassmic start on boot: it adds the launcher
+   and its two init services to the Root-ADB boot patch.
+   ```powershell
+   cd C:\crumpet\twrp-upstream
+   git apply --check C:\path\to\echo-dot3-mpprq\patches\crumpet-mpprq-amp-hassmic.patch
+   git apply C:\path\to\echo-dot3-mpprq\patches\crumpet-mpprq-amp-hassmic.patch
+   ```
+   If `--check` reports errors, stop there and open an issue with the output. Your upstream copy differs from the
+   one the patch was made against; hand-editing the tool is how installs end up half-working.
+2. **Join the Echo to your Wi-Fi:** `Crumpet-WiFi.ps1`.
+3. **Optional checks before installing anything:** `Crumpet-EarsTest.ps1` (wake word + mics), `Crumpet-AmpShim.ps1`
+   (speaker, until reboot).
+4. **Build hassmic:** fork this repo, run the **hassmic for crumpet** workflow (Actions tab, *Run workflow*), and
+   download the `hassmic-crumpet` artifact as `hassmic-crumpet.zip` into Downloads (or `C:\crumpet`). Artifacts need a
+   GitHub login and expire after 30 days.
+5. **Optional trial:** `Crumpet-HassmicTrial.ps1` runs hassmic from `/data` with nothing installed. **A reboot undoes
+   it by design**, so "it stopped working after a reboot" is expected here.
+6. **Install:** `Crumpet-HassmicInstall.ps1`, USB cable in, Echo booted normally. It copies hassmic to
+   `/data/local/hassmic/sys`, writes `hassmic.conf`, then flashes the patched Root-ADB (launcher + speaker shim) to
+   slot B and checks everything after the reboot. You don't need to run `Crumpet-AmpInstall.ps1` first: this writes the
+   speaker shim too.
+7. **Add it to Home Assistant** if it isn't discovered: *Settings → Devices & services → Add integration → ESPHome*,
+   host = the Echo's IP, port `26053`.
+
+**Why not echo-dot-assist's own installer?** It puts hassmic in `/system/hassmic` and an rc file in
+`/system/etc/init`. On crumpet `/system` is a read-only squashfs, so that can never survive a reboot. This repo
+runs hassmic from `/data` and starts it from the boot ramdisk instead, which is why step 1 matters. The build package
+leaves those `/system` files out, and `hassmic/devices/crumpet/hassmic.rc` is kept only for layout and isn't used.
+
+### hassmic didn't start after a reboot
+
+Check these over `adb shell`, in order:
+
+1. `getprop ro.boot.slot_suffix` should be `_b`. If it's `_a`, slot B failed to boot and the Echo fell back to
+   slot A, which doesn't have the launcher. Re-run `Crumpet-HassmicInstall.ps1` and keep its log.
+2. `ls -l /data/local/hassmic/hassmic.conf` must exist. No file = hassmic off by design. Template:
+   [`hassmic/hassmic.conf.example`](hassmic/hassmic.conf.example).
+3. `getprop init.svc.rootadb_hmfw; getprop init.svc.rootadb_hassmic` should both show `running`. `stopped`
+   means the launcher exited (step 5 says why). Empty output means the boot ramdisk has no launcher services: the patch wasn't applied before
+   flashing. Go back to step 1 of the install, then re-run the installer.
+4. `ls -l /sbin/root-adb/hassmic.sh` should exist (same cause as above if it doesn't).
+5. `logcat -d -s rootadb-hassmic` shows why the launcher refused to start, e.g. a file that isn't root's, is
+   writable by others, or is missing from `/data/local/hassmic/sys`. Re-running the installer fixes ownership.
+6. `tail -40 /data/local/hassmic/boot.log` has hassmic's own startup log.
 
 ## Support
 
