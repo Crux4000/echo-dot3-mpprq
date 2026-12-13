@@ -1,3 +1,11 @@
+# NOT USED ON CRUMPET.  Kept only so this folder matches echo-dot-assist's devices/<model>/ layout; the build package
+# leaves it out.  This is radar's rc: it expects hassmic in /system/hassmic, which crumpet can't have (/system is a
+# read-only squashfs), so installing it the echo-dot-assist way means hassmic never starts after a reboot.
+# On crumpet the same two services (rootadb_hmfw, rootadb_hassmic, same triggers) live in the boot ramdisk, added by
+# patches/crumpet-mpprq-amp-hassmic.patch, and run root-adb-addons/hassmic.sh from /data/local/hassmic/sys.
+# Install with scripts/Crumpet-HassmicInstall.ps1 (README: "Install, in order").
+#
+# radar's original notes:
 # Home Assistant satellite instead of Alexa.  Installed by scripts/install-system.sh into /system/etc/init/.
 # Both services do nothing unless /data/local/hassmic/hassmic.conf exists, so deleting that file gives stock behaviour back.
 # seclabel su: boot-root makes that domain permissive; install-system.sh adds the init -> su transition to /sepolicy.

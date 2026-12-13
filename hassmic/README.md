@@ -4,6 +4,9 @@ Port of [echo-dot-assist](https://github.com/Gamer92000/echo-dot-assist)'s `hass
 satellite that keeps Amazon's audio front end and wake word engine and replaces only the Alexa client) to the Echo Dot
 3rd gen refresh, `crumpet` (C78MP8), which echo-dot-assist does not support.
 
+- **Install with `scripts/Crumpet-HassmicInstall.ps1`** (top-level README, "Install, in order"), not echo-dot-assist's
+  installer: that one writes to `/system`, which is read-only on crumpet. `hassmic.conf.example` here is the on/off
+  switch's template.
 - `devices/crumpet/` is a model directory in echo-dot-assist's layout (`devices/README.md` there). The workflow
   `.github/workflows/hassmic-crumpet.yml` copies it into echo-dot-assist pinned at `17b6380` and builds with the NDK,
   linking against radar's stub libraries: crumpet's `libmixerAPI.so` and `libpryon.so` are byte-identical to radar's.
@@ -13,4 +16,4 @@ satellite that keeps Amazon's audio front end and wake word engine and replaces 
   Pryon accepted 3 of 3 spoken "Alexa"s on it.
 
 echo-dot-assist is MIT licensed (Copyright (c) 2026 Julian Imhof); `board.c` here is derived from its donut file and
-the stub symbol lists, `hassmic.rc` and `sepolicy.rules` are radar's. The build artifact carries its LICENSE.
+the stub symbol lists, `hassmic.rc` and `sepolicy.rules` are radar's (kept for the layout; not installed on crumpet). The build artifact carries its LICENSE.
