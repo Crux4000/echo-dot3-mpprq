@@ -2,6 +2,8 @@
 #
 # Installs the updated Root-ADB boot patch (adds the rootadb_amp service) to slot B and makes
 # slot B active. Slot A (your current working root + Wi-Fi) stays untouched as the fallback.
+# It always writes slot B, so it stops if slot B is the active slot (one Amazon OTA can leave it there): that would
+# overwrite the working slot. -OverwriteActiveSlot goes ahead anyway.
 # The bootchain is NOT touched (--skip-bootchain). The patch tool verifies its write and rolls
 # itself back if anything fails.
 #
@@ -15,7 +17,8 @@
 
 param(
     [string]$Repo = 'C:\crumpet\twrp-upstream',
-    [string]$WifiIp
+    [string]$WifiIp,
+    [switch]$OverwriteActiveSlot
 )
 
 $ErrorActionPreference = 'Continue'
@@ -83,11 +86,18 @@ if ($state.Trim() -eq 'recovery') {
     }
 }
 $null = Run 'A/B slot status (before)' $Adb @('-s',$Serial,'shell','sh /sbin/crumpet-bcb.sh status')
+$active = ((& $Adb -s $Serial shell "sh /sbin/crumpet-active-slot.sh" 2>$null) -join '').Trim()
+Log "Active slot: $active"
+if ($active -notin @('a', 'b')) { Log "Can't read the active slot from RAM-TWRP (got '$active'). Nothing was written."; exit 1 }
+if ($active -eq 'b' -and -not $OverwriteActiveSlot) {
+    Log 'Slot B is the active slot: writing it would overwrite the working slot. Nothing was written. (-OverwriteActiveSlot goes ahead anyway; see the README.)'; exit 1
+}
 
 # ---------- 3. write the patched boot image to slot B ----------
 Write-Host ''
 Write-Host 'Ready to write the Root-ADB + speaker patch to slot B and switch to it.' -ForegroundColor Yellow
 Write-Host 'Slot A and the bootchain are not touched.'
+if ($active -eq 'b') { Write-Host 'WARNING: slot B is the slot the Echo runs from now. Slot A may not be a working fallback.' -ForegroundColor Red }
 Read-Host 'Press Enter to write (or close this window to cancel)'
 $code = Run 'Root-ADB + amp shim -> slot B' $Py @(
     'tools\patch_fireos_root_adb.py','--adb',$Adb,'--serial',$Serial,

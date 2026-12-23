@@ -5,6 +5,8 @@
 #    keeps ADB on 5555). hassmic's settings and Home Assistant pairing in /data/local/hassmic/state are kept.
 # 2. Fastboot -> RAM-TWRP -> the Root-ADB boot patch, now with the hassmic launcher, to slot B (as Crumpet-AmpInstall.ps1:
 #    --slot b --skip-bootchain; slot A and the bootchain are not touched; the tool verifies and rolls itself back).
+#    It always writes slot B, so it stops if the Echo is running FROM slot B (one Amazon OTA can leave it there):
+#    that would overwrite the working slot. -OverwriteActiveSlot goes ahead anyway.
 # 3. Normal boot, still over USB: checks the services, that hassmic is up on its ESPHome port, the egress lock,
 #    and ADB over Wi-Fi. Then the cable can come out.
 #
@@ -27,7 +29,8 @@
 param(
     [string]$Zip,
     [string]$Repo = 'C:\crumpet\twrp-upstream',
-    [string]$WifiIp
+    [string]$WifiIp,
+    [switch]$OverwriteActiveSlot
 )
 
 $ErrorActionPreference = 'Continue'
@@ -88,7 +91,17 @@ Log 'Build checksums OK.'
 & $Adb start-server 2>&1 | Out-Null
 if ("$(U 'id')" -notmatch 'uid=0') { & $Adb devices | Out-Host; Stop-Here "Can't reach the Echo as root over USB (adb -d). Nothing was changed." }
 if ("$(U 'getprop ro.product.device')" -ne 'crumpet') { Stop-Here 'That is not crumpet. Nothing was changed.' }
-Log "Echo: slot $(U 'getprop ro.boot.slot_suffix'), build $(U 'getprop ro.build.version.incremental')"
+$Slot = "$(U 'getprop ro.boot.slot_suffix')".Trim()
+Log "Echo: slot $Slot, build $(U 'getprop ro.build.version.incremental')"
+if ($Slot -notin @('_a', '_b')) { Stop-Here "Can't tell which slot the Echo is running from (got '$Slot'). Nothing was changed." }
+if ($Slot -eq '_b' -and -not $OverwriteActiveSlot) {
+    if ("$(U 'ls /sbin/root-adb/hassmic.sh 2>&1')" -notmatch 'No such') {
+        Log 'This boot image already has the hassmic launcher, so nothing needs flashing: use Crumpet-HassmicWifi.ps1 instead.'
+    }
+    Stop-Here ("The Echo is running from slot B, and this script writes slot B: it would overwrite the working slot.`n" +
+               "See 'Check your bootloader and slots first' in the README. To go ahead anyway, with a full NAND backup and`n" +
+               "knowing slot A may not be a working fallback, re-run with -OverwriteActiveSlot. Nothing was changed.")
+}
 
 Log "`n===== 1. hassmic files -> $S ====="
 U 'for p in $(pidof hassmic); do kill $p; done' | Out-Null
@@ -164,10 +177,17 @@ if ($state.Trim() -eq 'recovery') {
     }
 }
 $null = Run 'A/B slot status (before)' $Adb @('-s', $TwrpSer, 'shell', 'sh /sbin/crumpet-bcb.sh status')
+$active = ((& $Adb -s $TwrpSer shell "sh /sbin/crumpet-active-slot.sh" 2>$null) -join '').Trim()
+Log "Active slot: $active"
+if ($active -notin @('a', 'b')) { Stop-Here "Can't read the active slot from RAM-TWRP (got '$active'). Nothing was written to flash." }
+if ($active -eq 'b' -and -not $OverwriteActiveSlot) {
+    Stop-Here 'Slot B is the active slot: writing it would overwrite the working slot. Nothing was written to flash. (-OverwriteActiveSlot goes ahead anyway.)'
+}
 
 Write-Host ''
 Write-Host 'Ready to write Root-ADB + amp shim + hassmic launcher to slot B and switch to it.' -ForegroundColor Yellow
 Write-Host 'Slot A and the bootchain are not touched.'
+if ($active -eq 'b') { Write-Host 'WARNING: slot B is the slot the Echo runs from now. Slot A may not be a working fallback.' -ForegroundColor Red }
 Read-Host 'Press Enter to write (or close this window to cancel)'
 $code = Run 'Root-ADB + amp shim + hassmic -> slot B' $Py @(
     'tools\patch_fireos_root_adb.py', '--adb', $Adb, '--serial', $TwrpSer,
