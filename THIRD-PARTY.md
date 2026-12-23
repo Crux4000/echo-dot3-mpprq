@@ -17,11 +17,6 @@ its own project (see below) and apply `patches/` against it.
   (RAM-TWRP fastboot, NAND backup, bootchain installer, Root-ADB patcher). Obtain it from
   its own project. The patches in this repo were made against it as of late 2026.
 
-> Note: the upstream MT8167 Echo TWRP tooling has been the subject of an ongoing licensing
-> dispute over attribution. This repository takes no side in it and, to stay clear of it,
-> ships none of the disputed tree — only original work plus the clearly-attributed MIT/GPL
-> pieces listed below.
-
 ## Dependencies referenced by this repository
 
 - **echo-dot-assist** by Julian Imhof (`Gamer92000`) — MIT License, Copyright (c) 2026
