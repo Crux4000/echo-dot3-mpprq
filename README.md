@@ -89,12 +89,16 @@ others, edit the config block at the top (adb path, device IP/serial, output fol
 | `Crumpet-EarsTest.ps1` | Does Amazon's wake-word + mic path work before install? | No |
 | `Crumpet-MicRecon.ps1` | Mic/capture recon + test recordings you can listen to | No |
 | `Crumpet-AmpShim.ps1` | Run the speaker shim temporarily (until reboot) and test it | No |
-| `Crumpet-AmpInstall.ps1` | Make the speaker shim permanent (installs to the inactive slot) | Yes (slot B) |
+| `Crumpet-AmpInstall.ps1` | Make the speaker shim permanent (starts on every boot) | Yes (slot B) |
 | `Crumpet-HassmicTrial.ps1` | Run hassmic from `/data`, no install — reboot reverts | No |
-| `Crumpet-HassmicInstall.ps1` | Make hassmic start on every boot (inactive slot) | Yes (slot B) |
+| `Crumpet-HassmicInstall.ps1` | Make hassmic start on every boot | Yes (slot B) |
+| `Crumpet-HassmicWifi.ps1` | Install or update hassmic over Wi-Fi when the boot image already has the launcher | No (`/data` only) |
 
-The two installers write to the **inactive** A/B slot and leave the working slot as a
-fallback; the bootchain is never touched (`--skip-bootchain`). To undo hassmic without
+`Crumpet-AmpInstall.ps1` and `Crumpet-HassmicInstall.ps1` **always write slot B**, and the bootchain is never touched
+(`--skip-bootchain`). On an Echo running from slot A, that leaves the working slot as a fallback. If the Echo is running
+from **slot B**, they stop, because they would overwrite the working slot. `-OverwriteActiveSlot` goes ahead anyway;
+only use it with a full NAND backup, knowing slot A may not be a working fallback. (If you got to slot B by running one
+of these scripts, slot A is still your earlier rooted slot.) To undo hassmic without
 flashing: delete its config file and reboot — the launcher does nothing without it.
 
 ### `hassmic/` — the `crumpet` port of echo-dot-assist
@@ -113,6 +117,35 @@ and files originating from radar, and is redistributed under those terms.
 - Windows with PowerShell, `adb` on PATH (or edit the script header), and the upstream
   `crumpet` TWRP tree checked out with its Python venv.
 - Home Assistant with the Assist pipeline and ESPHome integration.
+
+## Check your bootloader and slots first
+
+Do this **before the upstream unlock**. Hold the action button while plugging in power, then:
+
+```
+fastboot getvar all
+```
+
+Look at `lk_build_desc`, and don't post the full output: it includes your serial and unlock codes.
+
+| `lk_build_desc` | What it means |
+|---|---|
+| `6f7225e-20230407_002912` | The build the upstream Fastboot method was made for. |
+| `df24712-20210312_072713` | A factory build from March 2021. The Fastboot method did not work on it: the download is accepted, then the bootloader hangs until the watchdog reboots it. |
+| anything else | Not tested here. |
+
+**If yours is the March 2021 build:** on the one unit tested here, registering it in the Alexa app and letting it take one
+Amazon update moved it to the 2023 build. An update can't be undone. Afterwards, check that `lk_build_desc` changed and
+the anti-rollback values are still `0x0001`, then block the Echo's internet access at your router.
+
+**One update only changes one slot.** You end up with the 2023 bootloader in `lk_b`, the old one still in `lk_a`, and the
+Echo running from slot B. Upstream tools that only look in `lk_a` then stop with *button Fastboot requires the qualified
+original LK*. [echo-mt8167-installer PR #13](https://github.com/Devily0204/echo-mt8167-installer/pull/13) is reported to
+work on units like this; it hasn't been tested here.
+
+- **Don't use `--no-button-fastboot` to get past that error**, and don't stop at `--bootchain-only`. One owner who did
+  both was left with no Fastboot, no root and no way back in.
+- Check `getprop ro.boot.slot_suffix` before running the installers here. `_b` means they will stop (see `scripts/` above).
 
 ## Install, in order
 
@@ -142,6 +175,12 @@ Everything below assumes the **Requirements** above. Paths are examples: the scr
    speaker shim too.
 7. **Add it to Home Assistant** if it isn't discovered: *Settings → Devices & services → Add integration → ESPHome*,
    host = the Echo's IP, port `26053`.
+8. **Set the wake word:** on the Echo's device page in Home Assistant, set **Wake word** to **Alexa**. It can start as
+   *No wake word*, and then the Echo never answers. **Assistant** on *preferred* uses your default Assist pipeline. If
+   the Voice Satellite setup wizard pops up, you can close it; it isn't needed.
+
+**Updating hassmic later**, or installing it on an Echo that already has the launcher: `Crumpet-HassmicWifi.ps1 -WifiIp
+<the Echo's IP>`. No USB and no flashing.
 
 **Why not echo-dot-assist's own installer?** It puts hassmic in `/system/hassmic` and an rc file in
 `/system/etc/init`. On crumpet `/system` is a read-only squashfs, so that can never survive a reboot. This repo
@@ -158,10 +197,11 @@ Check these over `adb shell`, in order:
    [`hassmic/hassmic.conf.example`](hassmic/hassmic.conf.example).
 3. `getprop init.svc.rootadb_hmfw; getprop init.svc.rootadb_hassmic` should both show `running`. `stopped`
    means the launcher exited (step 5 says why). Empty output means the boot ramdisk has no launcher services: the patch wasn't applied before
-   flashing. Go back to step 1 of the install, then re-run the installer.
+   flashing. Go back to step 1 of the install, then re-run the installer. If the Echo is on slot B by now, the
+   installer stops; read what it says about `-OverwriteActiveSlot` first.
 4. `ls -l /sbin/root-adb/hassmic.sh` should exist (same cause as above if it doesn't).
 5. `logcat -d -s rootadb-hassmic` shows why the launcher refused to start, e.g. a file that isn't root's, is
-   writable by others, or is missing from `/data/local/hassmic/sys`. Re-running the installer fixes ownership.
+   writable by others, or is missing from `/data/local/hassmic/sys`. `Crumpet-HassmicWifi.ps1` copies the files again and fixes ownership.
 6. `tail -40 /data/local/hassmic/boot.log` has hassmic's own startup log.
 
 ## Support
