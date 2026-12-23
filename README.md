@@ -3,9 +3,12 @@
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/crux40000)
 
 > [!TIP]
-> **New: [echo-dot3-crumpet-unlock](https://github.com/Crux4000/echo-dot3-crumpet-unlock)** is a guided setup that does the
-> whole job with one command, from a stock Echo to Home Assistant. It's an early test version that hasn't been run start to
-> finish on a real Echo yet, so **testers with a spare Echo are welcome**. The manual steps below still work.
+> **New: [echo-dot3-crumpet-unlock](https://github.com/Crux4000/echo-dot3-crumpet-unlock)** is a guided setup that takes you
+> from a stock Echo to Home Assistant with one command, using an unlock you download separately. It's an early test version
+> that hasn't been run start to finish on a real Echo yet, so **testers with a spare Echo are welcome**.
+>
+> The manual steps below were written for older `crumpet` tooling. The patch here doesn't apply to
+> `echo-mt8167-installer` v1.0.3; use the guided setup with that.
 
 Tooling and notes for turning a rooted **Amazon Echo Dot 3rd Gen Refresh** (codename
 `crumpet`, model C78MP8) into a local **Home Assistant** voice satellite — keeping Amazon's
