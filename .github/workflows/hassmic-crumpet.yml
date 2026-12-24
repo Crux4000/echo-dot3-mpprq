@@ -1,5 +1,5 @@
 # Builds echo-dot-assist's hassmic (Home Assistant voice satellite) for crumpet, from echo-dot-assist pinned at the
-# commit below plus this repo's hassmic/devices/crumpet.  Links against radar's stub libraries (crumpet's libmixerAPI.so and libpryon.so are
+# commit below plus this repo's hassmic/devices/crumpet and hassmic/patches.  Links against radar's stub libraries (crumpet's libmixerAPI.so and libpryon.so are
 # byte-identical to radar's), as echo-dot-assist's own CI does (STUBS=1).  Output: the artifact hassmic-crumpet.
 # The package leaves out echo-dot-assist's /system installer (sysinstall.sh, boot.sh, hassmic.rc, sepolicy rules):
 # crumpet's /system is read-only, so that path can never start hassmic.  Install with scripts/Crumpet-HassmicInstall.ps1.
@@ -17,7 +17,7 @@ permissions:
 
 env:
   EDA_REPO: https://github.com/Gamer92000/echo-dot-assist
-  EDA_COMMIT: 17b63803410ad6abf910482696ed9eb7add8cc6a
+  EDA_COMMIT: a0620aace8d449c692f69d49af9fa9ec949c0d48   # v2026.12.21.220523-beta
   NDK_URL: https://dl.google.com/android/repository/android-ndk-r21e-linux-x86_64.zip
   NDK_SHA256: ad7ce5467e18d40050dc51b8e7affc3e635c85bd8c59be62de32352328ed467e
 
@@ -35,6 +35,7 @@ jobs:
           [ "$(git -C eda rev-parse HEAD)" = "$EDA_COMMIT" ]
           rm -rf eda/devices/crumpet
           cp -r hassmic/devices/crumpet eda/devices/crumpet
+          for p in hassmic/patches/*.patch; do echo "== $p"; git -C eda apply --verbose "../$p"; done
 
       - name: NDK cache
         id: ndk
@@ -79,7 +80,8 @@ jobs:
           "Install, in order" section). Crumpet-HassmicTrial.ps1 is a test run only and is gone after a reboot.
           TXT
           cp LICENSE $P/LICENSE-echo-dot-assist
-          { echo "echo-dot-assist $EDA_COMMIT + echo-dot3-mpprq $GITHUB_SHA"; echo "built $(date -u +%FT%TZ)"; } > $P/BUILD-INFO
+          { echo "echo-dot-assist $EDA_COMMIT + echo-dot3-mpprq $GITHUB_SHA"; echo "built $(date -u +%FT%TZ)"
+            echo "patches: $(cd ../hassmic/patches && echo *.patch)"; } > $P/BUILD-INFO
           (cd $P && sha256sum hassmic runas plugrun otatool mixcap mixplay pryon_test > SHA256SUMS)
           ls -l $P
           file $P/hassmic

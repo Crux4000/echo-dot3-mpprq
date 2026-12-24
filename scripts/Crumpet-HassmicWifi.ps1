@@ -8,12 +8,14 @@
 #
 # Needs hassmic-crumpet*.zip (this repo's Actions artifact) in Downloads or C:\crumpet, or pass -Zip.
 # Run:  powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\crumpet\Crumpet-HassmicWifi.ps1 -WifiIp 192.168.1.50
+#       go back to the build before: add -Rollback (each install keeps the previous one in sys.old)
 #       optional: -Serial <serial> (stops if that IP turns out to be a different Echo)  -Zip <hassmic-crumpet.zip>
 
 param(
     [string]$WifiIp,
     [string]$Serial,
-    [string]$Zip
+    [string]$Zip,
+    [switch]$Rollback
 )
 
 $ErrorActionPreference = 'Continue'
@@ -36,6 +38,7 @@ function Stop-Here([string]$why) { Log $why; Write-Host "`nLog: $Log (attach it 
 # ---------- 0. files on the PC ----------
 if (-not $WifiIp) { Stop-Here 'No Wi-Fi IP given - stopping. Nothing was changed.' }
 if (-not (Get-Command $Adb -ErrorAction SilentlyContinue)) { Stop-Here 'adb not found on PATH - stopping. Nothing was changed.' }
+if (-not $Rollback) {
 if (-not $Zip) {
     $Zip = @(Get-ChildItem -Path "$env:USERPROFILE\Downloads\hassmic-crumpet*.zip", 'C:\crumpet\hassmic-crumpet*.zip' -ErrorAction SilentlyContinue |
              Sort-Object LastWriteTime -Descending | Select-Object -First 1 | ForEach-Object { $_.FullName })[0]
@@ -51,6 +54,7 @@ foreach ($l in Get-Content (Join-Path $pkg 'SHA256SUMS')) {
 }
 Log (Get-Content (Join-Path $pkg 'BUILD-INFO') -ErrorAction SilentlyContinue)
 Log 'Build checksums OK.'
+}
 
 # ---------- 1. the files on the Echo (normal boot, Wi-Fi) ----------
 & $Adb start-server 2>&1 | Out-Null
@@ -62,6 +66,14 @@ if ("$(U 'getprop ro.product.device')" -ne 'crumpet') { Stop-Here 'That is not c
 if ("$(U 'ls /sbin/root-adb/hassmic.sh 2>&1')" -match 'No such') { Stop-Here 'The boot image has no hassmic launcher (/sbin/root-adb/hassmic.sh): use Crumpet-HassmicInstall.ps1. Nothing was changed.' }
 Log "Echo: slot $(U 'getprop ro.boot.slot_suffix'), build $(U 'getprop ro.build.version.incremental')"
 
+if ($Rollback) {
+Log "`n===== 1. back to the build before ====="
+if ("$(U "ls $S.old/main.sh $S.old/hassmic $S.old/device.conf 2>&1")" -match 'No such') { Stop-Here "No earlier build in $S.old. Nothing was changed." }
+U 'for p in $(pidof hassmic); do kill $p; done' | Out-Null
+U "rm -rf $S.swap; mv $S $S.swap && mv $S.old $S && mv $S.swap $S.old" | Out-Null
+if ("$(U "ls $S/main.sh $S/hassmic $S/device.conf 2>&1")" -match 'No such') { Stop-Here "The swap failed: look at $H on the Echo before rebooting it." }
+Log 'Swapped: the build you had before is active, the other one is in sys.old.'
+} else {
 Log "`n===== 1. hassmic files -> $S ====="
 U 'for p in $(pidof hassmic); do kill $p; done' | Out-Null
 U "rm -rf $S.new; mkdir -p $S.new" | Out-Null
@@ -85,7 +97,7 @@ U "grep -q ^LED_CUSTOM=0 $S.new/device.conf || echo LED_CUSTOM=0 >> $S.new/devic
 # refused to start; busybox's chmod on the full path works)
 $BB = '/sbin/root-adb/busybox'
 U "cd $S.new && chown -R 0:0 . && chmod 0644 * && chmod 0755 hassmic runas plugrun otatool mixcap mixplay pryon_test *.sh && $BB chmod 755 $S.new" | Out-Null
-U "rm -rf $S.old; [ -d $S ] && mv $S $S.old; mv $S.new $S && rm -rf $S.old" | Out-Null
+U "rm -rf $S.old; [ -d $S ] && mv $S $S.old; mv $S.new $S" | Out-Null   # sys.old stays, for -Rollback
 $ww = U "$BB stat -c %A $S; $BB find $S -perm -o+w -o -perm -g+w"
 Log "sys folder: $ww"
 if ("$($ww | Select-Object -First 1)" -ne 'drwxr-xr-x' -or @($ww).Count -gt 1) { Stop-Here "$S or a file in it is writable by others: the launcher would refuse it. hassmic is not switched on." }
@@ -106,6 +118,7 @@ $groups = "$(U "grep ^DAEMON_GROUPS= $S/device.conf")" -replace '^DAEMON_GROUPS=
 $idOut = U "$S/runas puffin $groups id"
 Log "runas check: $idOut"
 if ("$idOut" -notmatch 'uid=5100') { U "rm -f $H/hassmic.conf" | Out-Null; Stop-Here 'The daemon user check failed. hassmic is not switched on.' }
+}
 
 # ---------- 2. reboot and check ----------
 Log "`n===== rebooting ====="

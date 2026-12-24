@@ -1,0 +1,81 @@
+From c3c0ed2837e52667539ac3c8c1c1883307c39f8e Mon Sep 17 00:00:00 2001
+From: Spionkiller01 <Spionkiller01@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:27:31 +0100
+Subject: [PATCH] Follow-up: no wake sound, and 300 ms of silence for the
+ question's own end
+
+A follow-up (a question asked by Home Assistant, answered without a wake word) opened the microphone as
+soon as the mixer had taken the question's last samples.  They are still on their way out of the speaker
+then, and the wake sound was played right behind them.  Measured 2026-12-23 on a Dot 3, nobody talking:
+0.1 to 0.25 s of the question's own end (-27..-39 dBFS), then from 0.25 s on the wake sound (up to
+-20 dBFS), which the speech to text took for an answer; one of two runs was over after 2.2 s.  With the
+wake sound off both runs stayed open for 5.4 s.
+
+A follow-up now starts without the wake sound, and its first 300 ms of microphone audio go to Home
+Assistant as silence (after the lead in).  A wake word's run and the button's are unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/hassmic/main.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/src/hassmic/main.c b/src/hassmic/main.c
+index 9a82e1b..721427d 100644
+--- a/src/hassmic/main.c
++++ b/src/hassmic/main.c
+@@ -122,6 +122,12 @@ static int wake_auto_armed;                         /* under lock: this run wait
+  * 2026-12-07).  "on" never showed it: its sound falls in the run's first 800 ms (lead_in), which that VAD cannot hear.
+  * Silence costs nothing here: the sound comes in a pause, and people speak once it has played */
+ static int wake_auto_quiet;
++/* crumpet patch 0003, under lock: samples of a follow-up's audio still to go to Home Assistant as silence.  The mixer
++ * says a question is played while its last 0.1 to 0.3 s are still on their way out of the speaker (the wake sound's
++ * echo comes 280 ms after the mixer took it): the microphone, open at once, heard the end of the Echo's own question,
++ * and the wake sound right behind it, and the run was over before anybody had answered (Dot 3, 2026-12-23) */
++#define FOLLOW_QUIET_MS 300
++static size_t follow_quiet;
+ static void wake_sound_word(void)                   /* lock held: a wake word's run is about to start */
+ {
+     if (use_earcon != WAKE_SOUND_AUTO) sound_request(SND_WAKE);
+@@ -1158,6 +1164,7 @@ static void pipeline_start(uint64_t from, int source)
+      * after an announcement) opened the microphone on a muted Echo, and -w remote streamed through the mute */
+     int wait_auto = wake_auto_next;
+     wake_auto_next = 0; wake_auto_armed = 0; wake_auto.state = WAKEAUTO_OFF; wake_auto_quiet = 0;
++    follow_quiet = source == PLUGIN_REQ_FOLLOW_UP ? FOLLOW_QUIET_MS * CAP_RATE / 1000 : 0;
+     if (core_muted()) { LOGT(LOG_REQUESTS, "muted: no run starts\n"); return; }
+     wake_auto_armed = wait_auto;
+     run_over = 0; wake_wait = 0; run_began = mono_ms();
+@@ -1808,7 +1815,9 @@ void core_pipeline_finish(void)
+         if (!barge_in && atomic_load(&retry_at)) return;
+         retry_ms = 0;
+         if (barge_in && barge_src == PLUGIN_REQ_WAKE_WORD) wake_sound_word();     /* a wake word cut the reply */
+-        else if (barge_in) sound_request(SND_WAKE);
++        /* crumpet patch 0003: no sound for a follow-up, the question before it says that the Echo listens.  A button
++         * that cut a reply has it */
++        else if (barge_in && barge_src != PLUGIN_REQ_FOLLOW_UP) sound_request(SND_WAKE);
+         uint64_t from = barge_in ? barge_from : 0;      /* what was said after the wake word while the reply was cut */
+         /* no barge-in: -w remote's stream for the wake word, no request yet (core_error tells the two apart by it) */
+         int source = !barge_in ? 0 : barge_src ? barge_src : PLUGIN_REQ_FOLLOW_UP;
+@@ -2380,7 +2389,7 @@ static void send_out(const int16_t *pcm, size_t n, int sound)
+     static int16_t out[1024 + MICDENOISE_FRAME];
+     /* -D: the reply is our own sound too.  The echo canceller leaves a trace of it that the gain would bring up to
+      * speech level (up to +36 dB), and the client would answer it as the talker */
+-    mic_gain.hold = sound || (core_duplex && atomic_load(&tts_on));
++    mic_gain.hold = sound || follow_quiet || (core_duplex && atomic_load(&tts_on));
+     micend_run(&mic_end, pcm, n, mic_gain.hold);        /* the level as heard, before the gain; heard_end() acts on it */
+     switch (wakeauto_run(&wake_auto, pcm, n, mic_gain.hold)) {      /* setting wake_sound "auto" */
+     case WAKEAUTO_PAUSE:
+@@ -2408,6 +2417,11 @@ static void send_out(const int16_t *pcm, size_t n, int sound)
+         if (m) {
+             micgain_run(&mic_gain, src, out, m);
+             if (sound && wake_auto_quiet) memset(out, 0, m * sizeof out[0]);     /* the sound "auto" played: not for HA */
++            if (follow_quiet) {                         /* the end of our own question (FOLLOW_QUIET_MS) */
++                size_t q = m < follow_quiet ? m : follow_quiet;
++                memset(out, 0, q * sizeof out[0]);
++                follow_quiet -= q;
++            }
+             mic_out(out, m * 2);
+             double e = 0; for (size_t i = 0; i < m; i++) e += (double)out[i] * out[i];   /* the band's listening bar */
+             int db10 = e > 0 ? (int)lround(100 * log10(e / m / (32768.0 * 32768.0))) : -1000;
+-- 
+2.43.0
+

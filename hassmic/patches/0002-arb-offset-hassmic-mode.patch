@@ -1,0 +1,38 @@
+From 842af4082112b1fc4363ed8f2dd6ec1cfa4cec8d Mon Sep 17 00:00:00 2001
+From: Spionkiller01 <Spionkiller01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:59:48 +0100
+Subject: [PATCH] Arbitration: the offset setting counts in hassmic mode too
+
+The setting arbitration_offset (dB) was applied only in Kiosk Satellite mode.  In hassmic mode the
+claim's score is the wake word's signal to noise ratio (front end energies, 100 = 1 dB), so an Echo in a
+quiet room next door wins over the one the talker stands at: measured 2026-12-17, Dot 3 in the living
+room heard the talker at -47..-53 dBFS over -65 dB of noise (score 518..754), the Dot 2 in the bedroom
+next door at -66..-68 dBFS over -83 dB (score 836..1179), and won all four rounds both heard, then
+often heard nothing of the command.  The claim now carries the offset (score + offset * 100), so the
+other Echos compare against it unchanged; 0 (the default) changes nothing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/hassmic/main.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/hassmic/main.c b/src/hassmic/main.c
+index d9e1038..bd55a4e 100644
+--- a/src/hassmic/main.c
++++ b/src/hassmic/main.c
+@@ -2721,6 +2721,12 @@ static void claim(const char *kw, int score, int prio, uint64_t end)   /* captur
+      * scanning while this round listens: the wait it took (none when nobody was worth waiting for, arb.c "Rivals"),
+      * then the claims of Echos that heard it a little later and the winner's "answers", 1 s at least.  Right after the
+      * claim: its first copy is out before the scan stops anyway, the other two 30 and 80 ms on */
++    /* crumpet patch 0002: the setting arbitration_offset (dB) counts in hassmic mode too, not only in Kiosk Satellite
++     * mode.  The score is a signal to noise ratio (100 = 1 dB): an Echo in a quiet room next door beats the one the
++     * talker stands at, which hears him 15-20 dB louder but over more noise.  The claim carries the offset, so the
++     * other Echos compare against it without a change of their own */
++    int off = arb_offset(INT_MIN);
++    if (off) { score += off * 100; LOGT(LOG_ARBITRATION, "arbitration: offset %+d dB, score %d\n", off, score); }
+     long long due = arb_claim(kw, score, prio), w = due ? due - mono_ms() : 0;
+     ble_quiet(w + 500 > 1000 ? (int)w + 500 : 1000);
+     if (!due) { answer(end, 0); return; }
+-- 
+2.43.0
+
